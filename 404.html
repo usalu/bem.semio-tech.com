@@ -11,15 +11,34 @@
     <script>(function(){var d=document.documentElement,m=window.matchMedia("(prefers-color-scheme: dark)");var a=null;try{var c=JSON.parse(localStorage.getItem("semio.os.config")||"null");var l=c&&c.preferences&&c.preferences["os.config.ui-preferences"];var g=l?JSON.parse(l):null;if(g&&g.version===1&&g.events&&g.events.length){for(var i=0;i<g.events.length;i++){var e=g.events[i];if(e&&e.mutation==="setAppearance")a=e.appearance||null}}}catch(e){}var dark=a==="dark"||(a!=="light"&&m.matches);d.classList.toggle("dark",dark);d.dataset.uiAppearance=dark?"dark":"light";d.style.colorScheme=dark?"dark":"light";if(document.body){document.body.style.colorScheme=dark?"dark":"light";document.body.style.backgroundColor=dark?"#001117":"#f7f3e3";document.body.style.color=dark?"#f7f3e3":"#001117";}})();</script>
     <script>(function(){try{var c=JSON.parse(localStorage.getItem("semio.os.config")||"null");var l=c&&c.preferences&&c.preferences["os.config.ui-preferences"];var g=l?JSON.parse(l):null;if(!g||g.version!==1||!g.events)return;var id=null,themes={};for(var i=0;i<g.events.length;i++){var e=g.events[i];if(!e)continue;if(e.mutation==="setTheme")id=e.themeId||null;if(e.mutation==="setCustomTheme"){if(e.theme)themes[e.themeId]=e.theme;else delete themes[e.themeId]}}var stored=id?themes[id]:null;var t=stored&&stored.config;if(!t||!t.colors)return;var d=document.documentElement;var dark=d.classList.contains("dark");for(var k in t.colors){d.style.setProperty("--color-"+k.replace(/_/g,"-"),t.colors[k])}if(t.spacing)for(var s in t.spacing){d.style.setProperty("--spacing-"+s.replace(/_/g,"-"),t.spacing[s])}d.dataset.uiTheme=id;var appearance=t.appearances&&t.appearances[dark?"dark":"light"];var chrome=appearance&&appearance.chrome;function resolveSimple(ref){return ref&&ref.token&&t.colors[ref.token]?t.colors[ref.token]:undefined}var base=chrome&&resolveSimple(chrome.base);var fg=chrome&&resolveSimple(chrome.foreground);if(document.body){if(base)document.body.style.backgroundColor=base;if(fg)document.body.style.color=fg}}catch(e){}})();</script>
     <script type="module">
-      await (async function startPage(window, texts, load, fetchFirst, trees = []) {
-  const { navigator, document, location, console } = window, store = navigator.serviceWorker, within = (promise) => Promise.race([promise, new Promise((resolve) => window.setTimeout(resolve, 4000))]);
-  if (store)
+      const missing = (function missingBootRequirements(required, scope) {
+  const present = {
+    webassembly: () => typeof scope.WebAssembly === "object",
+    jspi: () => typeof scope.WebAssembly?.Suspending === "function" && typeof scope.WebAssembly?.promising === "function",
+    workers: () => typeof scope.Worker === "function",
+    decompression: () => typeof scope.DecompressionStream === "function",
+    webgl2: () => scope.document.createElement("canvas").getContext("webgl2"),
+    "secure-context": () => scope.crypto?.subtle
+  };
+  return required.filter((requirement) => {
     try {
-      const registration = await store.register("/storage-worker.js", { scope: "/" });
+      return !present[requirement]();
+    } catch {
+      return !0;
+    }
+  });
+})(["webassembly", "jspi", "workers", "decompression"], window);
+      await (async function startPage(window, texts, load, fetchFirst, trees = [], missing = [], support = {}) {
+  const { navigator, document, location, console } = window, store = navigator.serviceWorker, within = (promise) => Promise.race([promise, new Promise((resolve) => window.setTimeout(resolve, 4000))]), registration = await (store && within(store.register("/storage-worker.js", { scope: "/" })).catch((error) => {
+    if (!store.controller)
+      console.error("[site] documents cannot be kept in this browser", error);
+  }));
+  if (registration)
+    try {
       await within(store.ready);
       const knows = () => new Promise((resolve) => {
         const channel = new window.MessageChannel;
-        channel.port1.onmessage = (reply) => resolve(trees.every((tree) => reply.data.includes(tree)));
+        channel.port1.onmessage = (reply) => resolve(Array.isArray(reply.data) && [...trees, "semio.startup-cancel"].every((item) => reply.data.includes(item)));
         store.controller.postMessage("semio.release", [channel.port2]);
       });
       if (trees.length && store.controller && !await within(knows())) {
@@ -38,7 +57,7 @@
     const session = window.sessionStorage;
     if (kept)
       session.removeItem("semio.site.reloaded");
-    else if (!session.getItem("semio.site.reloaded")) {
+    else if (registration && !session.getItem("semio.site.reloaded")) {
       session.setItem("semio.site.reloaded", "1");
       if (session.getItem("semio.site.reloaded") === "1")
         return location.reload();
@@ -52,6 +71,17 @@
       made.textContent = text;
     return made;
   }, joined = (copy) => languages.map((language) => copy[language]).join(" \xB7 "), box = "position:fixed;z-index:2147483647;bottom:0.5rem;max-width:min(40rem,calc(100vw - 1rem));box-sizing:border-box;padding:0.5rem 0.75rem;border:2px solid CanvasText;background:Canvas;color:CanvasText;font:14px/1.4 system-ui,sans-serif";
+  if (missing.length) {
+    const notice = element("div", { role: "alert", style: `${box};left:0.5rem` });
+    for (const language of languages) {
+      const { message, names } = support[language];
+      notice.appendChild(element("p", { lang: language }, message.replace("{missing}", missing.map((key) => names[key]).join(", "))));
+    }
+    if (kept)
+      notice.appendChild(element("a", { href: "/semio-documents" }, joined(texts.saved)));
+    document.body.prepend(notice);
+    return;
+  }
   if (!kept) {
     const notice = element("div", { role: "alert", style: `${box};left:0.5rem` }), dismiss = element("button", { type: "button", style: "font:inherit;padding:0.25rem 0.75rem" }, joined(texts.dismiss));
     for (const language of languages)
@@ -64,7 +94,22 @@
     document.body.prepend(notice);
   }
   const loaded = await fetchFirst?.(window, texts.loading, languages, kept);
-  await load();
+  if (loaded === null)
+    return;
+  try {
+    await load();
+  } catch (error) {
+    console.error("[site] editor startup failed", error);
+    document.getElementById("semio-loading")?.remove();
+    const notice = element("div", { role: "alert", style: `${box};left:0.5rem` }), again = element("button", { type: "button", style: "font:inherit;padding:0.5rem 1rem" }, joined(texts.loading.again));
+    for (const language of languages)
+      notice.appendChild(element("p", { lang: language, style: "margin:0 0 0.5rem" }, texts.loading.startFailed[language]));
+    again.addEventListener("click", () => location.reload());
+    notice.appendChild(again);
+    document.body.prepend(notice);
+    again.focus();
+    return;
+  }
   loaded?.();
   const offer = () => document.querySelector?.("canvas,[data-surface-id]") ? void window.setTimeout(offer, 30000) : window.fetch("/semio-documents", { method: "HEAD" }).then((response) => {
     if (response.status === 200)
@@ -72,7 +117,7 @@
   }).catch(() => {});
   if (kept)
     window.setTimeout(offer, 45000);
-})(window, {"nothingKept":{"en":"This browser window keeps nothing. What you make here is lost when you close or reload the page, and documents saved earlier are not shown. Allow site data and leave private browsing, then reload.","de":"Dieses Browserfenster behält nichts. Was Sie hier erstellen, geht beim Schließen oder Neuladen der Seite verloren, und früher gespeicherte Dokumente werden nicht angezeigt. Erlauben Sie Websitedaten, verlassen Sie das private Surfen und laden Sie die Seite neu."},"dismiss":{"en":"Hide notice","de":"Hinweis ausblenden"},"saved":{"en":"A document does not open? Download the saved copies","de":"Ein Dokument lässt sich nicht öffnen? Gespeicherte Fassungen herunterladen"},"loading":{"title":{"en":"Loading the building energy editor","de":"Der Gebäudeenergie-Editor wird geladen"},"amount":{"en":"{done} MB of {total} MB","de":"{done} MB von {total} MB"},"starting":{"en":"Starting the editor…","de":"Der Editor wird gestartet…"},"broken":{"en":"The connection broke off. What has already arrived is kept.","de":"Die Verbindung ist abgebrochen. Bereits Geladenes bleibt erhalten."},"again":{"en":"Try again","de":"Erneut versuchen"}}}, () => import("/🧶️bundles.7abcaa13f8eae923/🚀️bootstrap-CyUr7loI.js"), (window, texts, languages, kept) => (async function fetchFirst(window, texts, languages, kept, files, stall = 30000) {
+})(window, {"nothingKept":{"en":"This browser window keeps nothing. What you make here is lost when you close or reload the page, and documents saved earlier are not shown. Allow site data and leave private browsing, then reload.","de":"Dieses Browserfenster behält nichts. Was Sie hier erstellen, geht beim Schließen oder Neuladen der Seite verloren, und früher gespeicherte Dokumente werden nicht angezeigt. Erlauben Sie Websitedaten, verlassen Sie das private Surfen und laden Sie die Seite neu."},"dismiss":{"en":"Hide notice","de":"Hinweis ausblenden"},"saved":{"en":"A document does not open? Download the saved copies","de":"Ein Dokument lässt sich nicht öffnen? Gespeicherte Fassungen herunterladen"},"loading":{"title":{"en":"Loading the building energy editor","de":"Der Gebäudeenergie-Editor wird geladen"},"amount":{"en":"{done} MB of {total} MB","de":"{done} MB von {total} MB"},"starting":{"en":"Starting the editor…","de":"Der Editor wird gestartet…"},"startFailed":{"en":"The editor failed to start.","de":"Der Editor konnte nicht gestartet werden."},"broken":{"en":"The connection broke off. What has already arrived is kept.","de":"Die Verbindung ist abgebrochen. Bereits Geladenes bleibt erhalten."},"again":{"en":"Try again","de":"Erneut versuchen"},"cancel":{"en":"Cancel download","de":"Download abbrechen"},"cancelled":{"en":"The download was cancelled.","de":"Der Download wurde abgebrochen."},"resume":{"en":"Resume download","de":"Download fortsetzen"}}}, () => import("/🧶️bundles.e74a0f536880d5db/🚀️bootstrap-DsKkWaE1.js"), (window, texts, languages, kept) => (async function fetchFirst(window, texts, languages, kept, files, stall = 30000) {
   const { document, location } = window;
   if (!files.length)
     return;
@@ -83,71 +128,121 @@
     if (text !== void 0)
       made.textContent = text;
     return made;
-  }, joined = (copy, values = {}) => languages.map((language) => copy[language].replace(/\{(\w+)\}/g, (_, name) => new Intl.NumberFormat(language, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(values[name]))).join(" \xB7 "), panel = element("div", { id: "semio-loading", style: "position:fixed;inset:0;z-index:2147483646;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0.75rem;padding:1rem;box-sizing:border-box;text-align:center;background:Canvas;color:CanvasText;font:16px/1.4 system-ui,sans-serif" }), bar = element("div", { role: "progressbar", "aria-label": joined(texts.title), style: "width:min(24rem,100%);height:0.75rem;border:2px solid CanvasText;box-sizing:border-box" }), fill = element("div", { style: "height:100%;width:0;background:CanvasText" }), status = element("p", { style: "margin:0;font-variant-numeric:tabular-nums" });
+  }, amounts = languages.map((language) => new Intl.NumberFormat(language, { minimumFractionDigits: 1, maximumFractionDigits: 1 })), joined = (copy, values = {}) => languages.map((language, index) => copy[language].replace(/\{(\w+)\}/g, (_, name) => amounts[index].format(values[name]))).join(" \xB7 "), panel = element("div", { id: "semio-loading", style: "position:fixed;inset:0;z-index:2147483646;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0.75rem;padding:1rem;box-sizing:border-box;text-align:center;background:Canvas;color:CanvasText;font:16px/1.4 system-ui,sans-serif" }), bar = element("div", { role: "progressbar", "aria-label": joined(texts.title), style: "width:min(24rem,100%);height:0.75rem;border:2px solid CanvasText;box-sizing:border-box" }), fill = element("div", { style: "height:100%;width:0;background:CanvasText" }), status = element("p", { style: "margin:0;font-variant-numeric:tabular-nums" });
   for (const language of languages)
     panel.appendChild(element("p", { lang: language, style: "margin:0;font-weight:600" }, texts.title[language]));
   bar.appendChild(fill);
   panel.appendChild(bar);
   panel.appendChild(status);
   document.body.appendChild(panel);
-  const total = files.reduce((sum, file) => sum + file.wire, 0), share = new Map, show = () => {
-    const done = files.reduce((sum, file) => sum + (share.get(file.path) ?? 0) * file.wire, 0), percent = Math.floor(done / total * 100), text = `${percent} % \xB7 ${joined(texts.amount, { done: done / 1e6, total: total / 1e6 })}`;
+  const total = files.reduce((sum, file) => sum + file.wire, 0), share = new Map;
+  let frame;
+  const show = () => {
+    const done = files.reduce((sum, file) => sum + (share.get(file.path) ?? 0) * file.wire, 0), percent = total ? Math.floor(done / total * 100) : 0, text = `${percent} % \xB7 ${joined(texts.amount, { done: done / 1e6, total: total / 1e6 })}`;
     bar.setAttribute("aria-valuemin", "0");
     bar.setAttribute("aria-valuemax", "100");
     bar.setAttribute("aria-valuenow", String(percent));
     bar.setAttribute("aria-valuetext", text);
     fill.setAttribute("style", `height:100%;width:${percent}%;background:CanvasText`);
     status.textContent = text;
-  }, one = async (file, broken) => {
+  }, update = () => {
+    frame ??= window.requestAnimationFrame(() => {
+      frame = void 0;
+      show();
+    });
+  }, alreadyCached = () => new Promise((resolve) => {
+    const controller = window.navigator.serviceWorker?.controller;
+    if (!controller) {
+      resolve(!1);
+      return;
+    }
+    const channel = new window.MessageChannel, finish = (cached) => {
+      window.clearTimeout(timer);
+      channel.port1.close();
+      resolve(cached);
+    }, timer = window.setTimeout(() => finish(!1), 350);
+    channel.port1.onmessage = (event) => finish(event.data === !0);
+    try {
+      controller.postMessage({ type: "semio.startup-cached", paths: files.map((file) => file.path) }, [channel.port2]);
+    } catch {
+      finish(!1);
+    }
+  }), one = async (file, broken, downloadId) => {
+    broken.throwIfAborted();
     const stop = new window.AbortController, abort = () => stop.abort();
     broken.addEventListener("abort", abort);
     let timer = window.setTimeout(abort, stall);
     try {
-      const reply = await window.fetch(file.path, { signal: stop.signal });
+      const reply = await window.fetch(file.path, { signal: stop.signal, headers: { "x-semio-startup": downloadId } });
       if (!reply.ok)
-        throw Object.assign(Error(`${reply.status} ${file.path}`), { gone: !0 });
+        throw Object.assign(Error(`${reply.status} ${file.path}`), { gone: reply.status === 404 || reply.status === 410 });
       const reader = reply.body.getReader();
-      for (let got = 0;; ) {
+      let got = 0;
+      for (;; ) {
         const { done, value } = await reader.read();
         window.clearTimeout(timer);
         if (done)
           break;
         timer = window.setTimeout(abort, stall);
         got += value.length;
-        share.set(file.path, Math.min(got / file.size, 1));
-        show();
+        if (got > file.size) {
+          abort();
+          break;
+        }
+        if (got < file.size) {
+          share.set(file.path, got / file.size);
+          update();
+        }
       }
+      if (got !== file.size)
+        throw Error(`${file.path}: received ${got} bytes, expected ${file.size}`);
       share.set(file.path, 1);
-      show();
+      update();
     } finally {
       window.clearTimeout(timer);
       broken.removeEventListener("abort", abort);
     }
-  };
-  while (kept) {
-    const broken = new window.AbortController, queue = files.filter((file) => share.get(file.path) !== 1);
+  }, warm = kept && await alreadyCached(), button = (title) => element("button", { type: "button", style: "font:inherit;padding:0.5rem 1rem" }, joined(title));
+  while (kept && !warm) {
+    const broken = new window.AbortController, queue = files.filter((file) => share.get(file.path) !== 1), downloadId = window.crypto.randomUUID();
+    broken.signal.addEventListener("abort", () => window.navigator.serviceWorker.controller?.postMessage({ type: "semio.startup-cancel", downloadId }), { once: !0 });
+    const cancel = button(texts.cancel);
+    cancel.addEventListener("click", () => broken.abort(), { once: !0 });
+    panel.appendChild(cancel);
     show();
+    const downloads = Array.from({ length: 6 }, async () => {
+      for (let file;file = queue.shift(); )
+        await one(file, broken.signal, downloadId);
+    });
     try {
-      await Promise.all(Array.from({ length: 6 }, async () => {
-        for (let file;file = queue.shift(); )
-          await one(file, broken.signal);
-      }));
+      await Promise.all(downloads);
+      broken.signal.throwIfAborted();
       break;
     } catch (error) {
+      const cancelled = broken.signal.aborted;
       broken.abort();
-      window.console.error("[site] loading broke off", error);
-      const alert = element("div", { role: "alert" }), again = element("button", { type: "button", style: "font:inherit;padding:0.5rem 1rem" }, joined(texts.again));
+      cancel.remove();
+      await Promise.allSettled(downloads);
+      if (!cancelled)
+        window.console.error("[site] loading broke off", error);
+      const notice = element("div", { role: cancelled ? "status" : "alert" }), again = button(cancelled ? texts.resume : texts.again), explanation = cancelled ? texts.cancelled : texts.broken;
       for (const language of languages)
-        alert.appendChild(element("p", { lang: language, style: "margin:0 0 0.5rem" }, texts.broken[language]));
-      alert.appendChild(again);
-      panel.appendChild(alert);
+        notice.appendChild(element("p", { lang: language, style: "margin:0 0 0.5rem" }, explanation[language]));
+      notice.appendChild(again);
+      panel.appendChild(notice);
       again.focus?.();
       await new Promise((resolve) => again.addEventListener("click", resolve, { once: !0 }));
-      if (error.gone)
-        return location.reload();
-      alert.remove();
+      if (error?.gone) {
+        window.cancelAnimationFrame(frame);
+        location.reload();
+        return null;
+      }
+      notice.remove();
+    } finally {
+      cancel.remove();
     }
   }
+  window.cancelAnimationFrame(frame);
   status.textContent = joined(texts.starting);
   for (const name of ["aria-valuenow", "aria-valuetext"])
     bar.removeAttribute(name);
@@ -157,9 +252,9 @@
     const until = Date.now() + 90000, leave = () => document.querySelector("[data-semio-os-ready]") || Date.now() > until ? panel.remove() : void window.setTimeout(leave, 200);
     leave();
   };
-})(window, texts, languages, kept, [{"path":"/🔌️plugin-modules.3462db7360dfebc2/🔋️energy/semio_hub_energy_component.core.wasm.gz.bin","size":54952070,"wire":54952070},{"path":"/🔌️plugin-modules.3462db7360dfebc2/🔋️energy/semio_hub_energy_component.core2.wasm.gz.bin","size":559,"wire":559},{"path":"/🔌️plugin-modules.3462db7360dfebc2/🔋️energy/semio_hub_energy_component.core3.wasm.gz.bin","size":336,"wire":336},{"path":"/🔌️plugin-modules.3462db7360dfebc2/🔋️energy/semio_hub_energy_component.js","size":824740,"wire":80364},{"path":"/🔌️plugin-modules.3462db7360dfebc2/🔋️energy/🌉️bridge.js","size":62303,"wire":14734},{"path":"/🔌️plugin-modules.3462db7360dfebc2/🔋️energy/🟨️.js","size":9688,"wire":3056},{"path":"/🔌️plugin-modules.3462db7360dfebc2/🔋️energy/🔣️.json","size":2218837,"wire":115703},{"path":"/🔌️plugin-modules.3462db7360dfebc2/🔋️energy/🧾️receipt.json","size":632,"wire":420},{"path":"/🔌️plugin-modules.3462db7360dfebc2/🧵️shard/🟨️shard-worker.js","size":50878,"wire":16884},{"path":"/🔌️plugin-modules.3462db7360dfebc2/🪞️vendor/🔤️guestslim-typst-fonts.bin","size":20,"wire":20},{"path":"/🔌️plugin-modules.3462db7360dfebc2/🪞️vendor/🤝️bytecode-alliance/🪟️preview2-shim/cli.js","size":4814,"wire":1438},{"path":"/🔌️plugin-modules.3462db7360dfebc2/🪞️vendor/🤝️bytecode-alliance/🪟️preview2-shim/clocks.js","size":1737,"wire":661},{"path":"/🔌️plugin-modules.3462db7360dfebc2/🪞️vendor/🤝️bytecode-alliance/🪟️preview2-shim/common.js","size":608,"wire":337},{"path":"/🔌️plugin-modules.3462db7360dfebc2/🪞️vendor/🤝️bytecode-alliance/🪟️preview2-shim/config.js","size":112,"wire":95},{"path":"/🔌️plugin-modules.3462db7360dfebc2/🪞️vendor/🤝️bytecode-alliance/🪟️preview2-shim/environment.js","size":463,"wire":239},{"path":"/🔌️plugin-modules.3462db7360dfebc2/🪞️vendor/🤝️bytecode-alliance/🪟️preview2-shim/io.js","size":10836,"wire":2255},{"path":"/🔌️plugin-modules.3462db7360dfebc2/🪞️vendor/🤝️bytecode-alliance/🪟️preview2-shim/random.js","size":1942,"wire":618},{"path":"/🧶️bundles.7abcaa13f8eae923/🟦️-BOiCG_nt.js","size":4924,"wire":1903},{"path":"/🧶️bundles.7abcaa13f8eae923/🟦️-BRilwVOb.js","size":66510,"wire":21972},{"path":"/🧶️bundles.7abcaa13f8eae923/🟦️-BxDk5AB9.js","size":8833,"wire":3371},{"path":"/🧶️bundles.7abcaa13f8eae923/🟦️-C90tGpqa.js","size":6564322,"wire":1815256},{"path":"/🧶️bundles.7abcaa13f8eae923/🟦️-CKFsfaqw.js","size":8758,"wire":3744},{"path":"/🧶️bundles.7abcaa13f8eae923/🟦️-Du2o-Mdz.js","size":42028,"wire":12144},{"path":"/🧶️bundles.7abcaa13f8eae923/🟦️-SxuD-EZ_.css","size":18596,"wire":3072},{"path":"/🧶️bundles.7abcaa13f8eae923/🎨️host-styles-FsovbmA3.css","size":344125,"wire":45193},{"path":"/🧶️bundles.7abcaa13f8eae923/🚀️bootstrap-CyUr7loI.js","size":110955,"wire":12876},{"path":"/🧶️bundles.7abcaa13f8eae923/katex-HP8lGamR.js","size":261313,"wire":78347},{"path":"/🧶️bundles.7abcaa13f8eae923/katex-BkQ6xWEF.css","size":31601,"wire":8117},{"path":"/🧶️bundles.7abcaa13f8eae923/🧵️backbone-worker-BWceG4eV.js","size":1020400,"wire":256655}]), ["/🔌️plugin-modules.3462db7360dfebc2/","/renderer-modules.669a7e8bb6c34cb8/","/🖼️assets.15d3034b20842352/","/🧶️bundles.7abcaa13f8eae923/"]);
+})(window, texts, languages, kept, [{"path":"/🔌️plugin-modules.9ede0fdba5901ff7/🔋️energy/semio_hub_energy_component.core.wasm.gz.bin","size":52010050,"wire":52010050},{"path":"/🔌️plugin-modules.9ede0fdba5901ff7/🔋️energy/semio_hub_energy_component.core2.wasm.gz.bin","size":556,"wire":556},{"path":"/🔌️plugin-modules.9ede0fdba5901ff7/🔋️energy/semio_hub_energy_component.core3.wasm.gz.bin","size":324,"wire":324},{"path":"/🔌️plugin-modules.9ede0fdba5901ff7/🔋️energy/semio_hub_energy_component.js","size":824740,"wire":80364},{"path":"/🔌️plugin-modules.9ede0fdba5901ff7/🔋️energy/🌉️bridge.js","size":62303,"wire":14734},{"path":"/🔌️plugin-modules.9ede0fdba5901ff7/🔋️energy/🟨️.js","size":9688,"wire":3056},{"path":"/🔌️plugin-modules.9ede0fdba5901ff7/🔋️energy/🔣️.json","size":2218837,"wire":115703},{"path":"/🔌️plugin-modules.9ede0fdba5901ff7/🔋️energy/🧾️receipt.json","size":632,"wire":420},{"path":"/🔌️plugin-modules.9ede0fdba5901ff7/🧵️shard/🟨️shard-worker.js","size":50878,"wire":16884},{"path":"/🔌️plugin-modules.9ede0fdba5901ff7/🪞️vendor/🔤️guestslim-typst-fonts.bin","size":20,"wire":20},{"path":"/🔌️plugin-modules.9ede0fdba5901ff7/🪞️vendor/🤝️bytecode-alliance/🪟️preview2-shim/cli.js","size":4814,"wire":1438},{"path":"/🔌️plugin-modules.9ede0fdba5901ff7/🪞️vendor/🤝️bytecode-alliance/🪟️preview2-shim/clocks.js","size":1737,"wire":661},{"path":"/🔌️plugin-modules.9ede0fdba5901ff7/🪞️vendor/🤝️bytecode-alliance/🪟️preview2-shim/common.js","size":608,"wire":337},{"path":"/🔌️plugin-modules.9ede0fdba5901ff7/🪞️vendor/🤝️bytecode-alliance/🪟️preview2-shim/config.js","size":112,"wire":95},{"path":"/🔌️plugin-modules.9ede0fdba5901ff7/🪞️vendor/🤝️bytecode-alliance/🪟️preview2-shim/environment.js","size":463,"wire":239},{"path":"/🔌️plugin-modules.9ede0fdba5901ff7/🪞️vendor/🤝️bytecode-alliance/🪟️preview2-shim/io.js","size":10836,"wire":2255},{"path":"/🔌️plugin-modules.9ede0fdba5901ff7/🪞️vendor/🤝️bytecode-alliance/🪟️preview2-shim/random.js","size":1942,"wire":618},{"path":"/🧶️bundles.e74a0f536880d5db/🟦️-BOiCG_nt.js","size":4924,"wire":1903},{"path":"/🧶️bundles.e74a0f536880d5db/🟦️-BRilwVOb.js","size":66510,"wire":21972},{"path":"/🧶️bundles.e74a0f536880d5db/🟦️-BxDk5AB9.js","size":8833,"wire":3373},{"path":"/🧶️bundles.e74a0f536880d5db/🟦️-CKFsfaqw.js","size":8758,"wire":3744},{"path":"/🧶️bundles.e74a0f536880d5db/🟦️-Du2o-Mdz.js","size":42028,"wire":12144},{"path":"/🧶️bundles.e74a0f536880d5db/🟦️-G7YE8MlI.js","size":6582823,"wire":1821011},{"path":"/🧶️bundles.e74a0f536880d5db/🟦️-SxuD-EZ_.css","size":18596,"wire":3072},{"path":"/🧶️bundles.e74a0f536880d5db/🎨️host-styles-Cl9pk-Tn.css","size":344186,"wire":45191},{"path":"/🧶️bundles.e74a0f536880d5db/🚀️bootstrap-DsKkWaE1.js","size":110955,"wire":12877},{"path":"/🧶️bundles.e74a0f536880d5db/katex-HP8lGamR.js","size":261313,"wire":78347},{"path":"/🧶️bundles.e74a0f536880d5db/katex-BkQ6xWEF.css","size":31601,"wire":8117},{"path":"/🧶️bundles.e74a0f536880d5db/🧵️backbone-worker-D7bFC-Eg.js","size":1020400,"wire":256655}]), ["/🔌️plugin-modules.9ede0fdba5901ff7/","/renderer-modules.669a7e8bb6c34cb8/","/🖼️assets.15d3034b20842352/","/🧶️bundles.e74a0f536880d5db/"], missing, {"en":{"message":"This browser cannot run Building energy. Missing: {missing}. Use a current version of Chrome or Edge.","names":{"webassembly":"WebAssembly","jspi":"WebAssembly JavaScript Promise Integration (JSPI)","workers":"Web Workers","decompression":"DecompressionStream","webgl2":"WebGL 2","secure-context":"a secure connection (HTTPS)"}},"de":{"message":"Dieser Browser kann Gebäudeenergie nicht ausführen. Es fehlt: {missing}. Verwenden Sie eine aktuelle Version von Chrome oder Edge.","names":{"webassembly":"WebAssembly","jspi":"WebAssembly JavaScript Promise Integration (JSPI)","workers":"Web Workers","decompression":"DecompressionStream","webgl2":"WebGL 2","secure-context":"eine sichere Verbindung (HTTPS)"}}});
     </script>
-    <link rel="stylesheet" crossorigin href="/🧶️bundles.7abcaa13f8eae923/🎨️host-styles-FsovbmA3.css">
+    <link rel="stylesheet" crossorigin href="/🧶️bundles.e74a0f536880d5db/🎨️host-styles-Cl9pk-Tn.css">
   <meta name="description" lang="en" content="Model buildings and simulate their annual energy use in the browser. Your documents stay on this device."><meta name="description" lang="de" content="Gebäude modellieren und ihren Jahresenergiebedarf im Browser simulieren. Ihre Dokumente bleiben auf diesem Gerät."><link rel="canonical" href="https://bem.semio-tech.com/"></head>
   <body>
     <div id="root"></div>

@@ -1,0 +1,13 @@
+{
+  "schema": "semio.plugin.component-receipt/v1",
+  "pluginId": "energy",
+  "packageId": "semio:energy",
+  "profile": "prototype",
+  "target": "wasm32-wasip2",
+  "wasmSha256": "5053cc383df4a6fb785f35ab5007457d5d3ebc49f38395eb4a4e272060d00a0a",
+  "wasmBytes": 353206817,
+  "semanticDescriptorSha256": "c24288e3ceceb417d07f3419340725de05c9c91aea5cc1032714cadf8a8f8d89",
+  "toolchain": "rustc 1.99.0-nightly (9f36de775bc636c8e88c31a173c2bcb6995956a0)",
+  "sourceTreeDigest": "384936793c20e06d81d39a200b40f18d81a5d0c555a36e9597215d3dbd396523",
+  "provenanceSha256": "6ce99007c61d685dcc5028dfbd9204cf02fa1417f26f63c4cff149702a20a2df"
+}
